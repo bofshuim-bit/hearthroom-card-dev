@@ -1,0 +1,562 @@
+---
+name: hearthroom-card-dev
+description: 绮梦社（hearthroom.club）写卡开发记忆。做绮梦社/寝物语的卡，或问"这平台能跑什么""传统还是沙箱""同层卡怎么做""发送发不出去"时加载。含两维度模型（format×pageMode）、实测硬上限、实测选择器、99 项能力清单、同层卡架构、托管原生输入区、防闪烁、tail_panel 状态栏协议、排错速查。
+---
+
+# 绮梦社写卡开发记忆（hearthroom.club）
+
+> 全部结论来自 2026-12 真机实测 + 前端源码逆向，不是推测。
+
+---
+
+## 0. 两个维度，别混
+
+```js
+format:   "fengyue" | "tavern" | "mmd"     ← 卡从哪来（导入入口）
+pageMode: "classic" | "immersive" | "sandbox"  ← 聊天页怎么渲染（显示选项）
+```
+
+**建卡页那三个 tab（酒馆角色卡 / MMD 三件套 / 风月·RiliAI）只是导入入口。不选就直接进本站自己的编辑器，写出的是 `format:"fengyue"`。**
+
+自建卡默认值：`{pageMode:"sandbox", format:"fengyue", statusbar:"", lowered:false}`
+
+---
+
+## 1. 两条铁律
+
+1. **功能栏默认是空的**。新建卡 `statusbar:""`，导入 MMD JSON 时也会被清空。标记必须自己填进去。
+2. **开场白和功能栏是两处**。开场白一定会渲染；功能栏是顶部固定区块，也会被规则展开。
+
+---
+
+## 2. 硬上限（界面显示 + 源码常量）
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 规则条数 | **1000** | 界面 `5 / 1000 条` |
+| 单条替换 | **512 KB** | 界面 `29.0 / 512 KB` |
+| 替换告警线 | 256 KB | 源码常量 |
+| 功能栏 | **4000 字** | 界面 `19 / 4000` |
+| 整份规则 | 32 MB | 界面 `0.1 / 32 MB` |
+| 规则名 | 40 字 | 源码 |
+| 匹配式 | 1000 字 | 源码 |
+| 角色名称 | 60 字 | 界面 `0 / 60` |
+| 角色设定 | 运行时下发 | 前端无硬编码，靠实测 |
+| 世界书条目 | 建议 ≤3000 字/条 | MMD 同源经验 |
+
+**比 MMD 宽 25 倍**（512KB vs 20000 字），整卡可以合成两三条规则。
+
+---
+
+## 3. 选择器（真机实测，2026-12）
+
+```js
+输入框： textarea.uni-textarea-textarea
+        < .uni-textarea-wrapper < .chatMsgTextarea
+发送键： div.btn-icon.lt-send[data-chat="send"]
+消息：  .mes_text / .mes_text.content / .content.left
+条目：  .item（AI 的是 .item.Ai）
+滚动：  .canvas-root.chat
+
+平台按钮 .shortcut-btn：模型 / 回复偏好 / 用户人设 / 长期指令 / 笔记 / 对话存档
+输入工具 .chat-input-tool-btn：粘贴 / 清空
+```
+
+### 发送键源码结构（关键）
+
+```js
+class: ["btn-icon lt-send", "is-" + sendState]
+"data-chat": "send"
+tabindex: "0"
+onMousedown: prevent
+onClick: kt
+onKeydown: withKeys(kt, ["enter"])
+```
+
+- `is-send` = 可发送；`is-send-disabled` = 禁用
+- **`is-send-disabled` 只是 CSS 类，不是 `disabled` 属性**，不要用它过滤按钮
+- 有 `tabindex="0"`，可以 focus + Enter
+
+---
+
+## 4. 传统 vs 沙箱（真机对照）
+
+| 项 | 传统（classic） | 沙箱（sandbox） |
+|---|---|---|
+| origin | `hearthroom.club` | `c105090.hearthroom.club`（每卡一号） |
+| 是否 iframe | 否（顶层） | **是**（跨源，读不了 parent.location） |
+| `.topTabbar` / `.lt-send` / `.mes_text` / `.item` | 有 | **都有**（在 iframe 内部） |
+| CSS 变量 | 539 | 480 |
+| 样式表 | 27 | **2** |
+| 节点总数 | 772 | 266 |
+| JS/存储/绘图/CSS 能力 | 完全一致 | 完全一致 |
+| 函数调用出稿 | 有（部分模型） | 有 |
+
+**结论：沙箱是把整个聊天页搬进跨源 iframe，卡代码也跟着进去，DOM 照样能操作。现有卡原样能跑，不用二选一。**
+
+沙箱的 iframe 通信协议（开场页用）：
+
+```js
+宿主 → iframe: {type:"hearthroom:opening-theme", css}
+              {type:"hearthroom:opening-macros", macros:{user,char}}
+iframe → 宿主: {kind:"height"} / {kind:"send", text} / {kind:"fill", text}
+```
+
+调试优先用**传统**：样式表 27 张比 2 张好排查。
+
+---
+
+## 5. 能力清单（99 项实测全过）
+
+| 类 | 结论 |
+|---|---|
+| **JS** | ES2020 全支持：箭头/模板串/解构/可选链 `?.`/空值合并 `??`/BigInt/Proxy/async/生成器/类私有字段 `#`/动态 `new Function`/`eval` |
+| **存储** | localStorage **约 5MB**、sessionStorage、IndexedDB、Cookie |
+| **网络** | fetch / XHR / WebSocket / EventSource / sendBeacon |
+| **绘图** | Canvas 2D / WebGL / WebGL2 / OffscreenCanvas / WebAudio / SpeechSynthesis |
+| **CSS** | 变量 / keyframes / **backdrop-filter** / clip-path / conic-gradient / aspect-ratio / grid / sticky / scroll-snap / **:has()** / 竖排 |
+| **设备** | vibrate / clipboard / execCommand / requestFullscreen / Notification / geolocation |
+| **观察器** | MutationObserver / IntersectionObserver / ResizeObserver / rAF |
+| **性能** | **建 2000 节点 1.5ms**（普通安卓 5–20ms）→ 界面随便堆 |
+| **环境** | `prefers-color-scheme` 实测是**亮色** → 深色卡要自己做主题，别指望平台变量 |
+
+---
+
+## 6. 同层卡架构（核心）
+
+**目标：整站搬进一层——看消息、发消息、换模型、清空、人设，全在自己层里。**
+
+### 6.1 挂载点必须统一
+
+```js
+U.mount = function(node){
+  var host = document.getElementById('hrx-host');
+  if(!host){
+    host = document.createElement('div');
+    host.id = 'hrx-host';
+    host.style.cssText = 'position:static';
+    document.documentElement.appendChild(host);   // 挂 html，不挂 body
+  }
+  host.appendChild(node);
+};
+```
+
+**为什么**：`body` 若有 `transform`，会创建层叠上下文 → body 内元素的 z-index 只在 body 内比较 → 挂在 html 下的层会把整个 body 压住，侧栏/粒子全都看不见。
+
+**所有 UI 都走同一个 mount**：层、侧栏、眼睛、抽屉、弹层、提示、toast。
+
+### 6.2 z-index 层级表
+
+```
+平台页面            auto
+层内粒子            absolute 0
+同层 view           fixed 7900
+侧栏 rail / 眼睛     7960
+遮罩 mask           7969
+抽屉 panel          7970
+弹层 modal          7980
+提示 toast          7990
+更多面板 sheet      7995
+平台弹窗            999980（平台自己的，最高）
+```
+
+### 6.3 层要强制铺满
+
+`position:fixed` 会被祖先的 `transform` 困住，导致盖不满。做法：
+
+```css
+.hrx-view{
+  position:fixed !important;
+  top:0 !important; left:0 !important;
+  right:auto !important; bottom:auto !important;   /* 不用 inset:0 */
+  width:100vw !important; height:100vh !important;
+  transform:none !important;
+}
+```
+
+```js
+/* 每 1.6 秒自检，尺寸不对就用 px 强设 */
+if(Math.abs(r.width - innerWidth) > 4){ view.style.width = innerWidth+'px'; ... }
+```
+
+### 6.4 build 守卫
+
+```js
+if(view && view.parentNode) return view;        // ✅
+// 不要用 document.body.contains(view) —— 层在 #hrx-host 下，永远 false
+```
+
+**用 `body.contains` 会导致每次都重建新层，旧层不删，层叠闪烁。**
+
+### 6.5 防闪烁（流式生成）
+
+三个源头一起治：
+
+| 源头 | 修法 |
+|---|---|
+| 消息镜像整体重建 | **增量更新**：数量不变时只改变化那条的 `textContent`，DOM 节点不动 |
+| 同步太频 | 生成中 220ms，空闲 90ms |
+| 层被反复移动/重建 | mount 加守卫；build 判断 `parentNode` |
+
+```js
+if(msgBox.children.length === list.length && mirror.length === list.length){
+  逐条比对，只改变化那条的 bubble.textContent
+  return;                    // 不重建
+}
+// 数量变了才重建
+```
+
+自动滚动只在用户本来贴底时执行：
+
+```js
+var atBottom = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight < 80;
+```
+
+---
+
+## 7. 托管原生输入区（发送问题的正解）
+
+### 7.1 为什么不能代理
+
+自己造输入框 → 写进平台框 → 模拟点发送键，**中间隔两层，任何一环断了就发不出去**。实测：写入成功（文字躺在原生框里），但程序化 click / 指针序列 / 触摸 / Enter 全都不触发发送。
+
+### 7.2 正确做法：把原生输入区整个搬进来
+
+```js
+function findInputArea(){
+  var start = document.querySelector('.lt-send') ||
+              document.querySelector('.chatMsgTextarea, textarea.uni-textarea-textarea');
+  if(!start) return null;
+  var n = start, best = null;
+  while(n && n !== document.body){
+    if(n.querySelector && n.querySelector('textarea') &&
+       /chat-bottom|composer|input-scale|chat-input|composer-scope/i.test(String(n.className||''))){
+      best = n;                       // 取最大的那个包含 textarea 的容器
+    }
+    n = n.parentElement;
+  }
+  return best;
+}
+
+/* 搬 */
+if(!area.__hrxHome) area.__hrxHome = {parent: area.parentNode, next: area.nextSibling};
+slot.appendChild(area);
+
+/* 归还（关层时） */
+home.next && home.next.parentNode === home.parent
+  ? home.parent.insertBefore(area, home.next)
+  : home.parent.appendChild(area);
+```
+
+**DOM 移动保留所有事件监听，Vue 组件察觉不到。用户点的就是平台自己的发送键。**
+
+### 7.3 必须做的事
+
+| 项 | 做法 |
+|---|---|
+| 归还 | 记住 `parentNode` + `nextSibling`，关层时塞回去 |
+| 巡检 | 每 1.6 秒查槽是否空了，空了补搬；**每秒最多一次** |
+| 兜底 | 搬不过来就显示自建输入框 |
+| 样式 | 强制 `position:relative`、去边框背景 padding |
+| 宽度 | `width:100% !important; max-width:100% !important` |
+
+---
+
+## 8. 状态栏协议（含 tail_panel）
+
+### 8.1 平台的函数调用出稿
+
+部分模型（实测 Gemini 3.8 Flash）走 **`submit_reply` 工具调用**，回复分字段提交：
+
+```
+submit_reply({
+  正文…,
+  tail_panel: ""        ← 结尾状态栏专用字段
+})
+```
+
+**教训**：只写「正文末尾输出数据块」的协议，在这些模型上会失效——它会把 `tail_panel` 留空。
+
+### 8.2 双通道写法（必须写进人设）
+
+```
+输出结尾状态栏时：
+- 若使用输出工具（submit_reply 等）提交回复，把状态栏写进 tail_panel 字段；
+- 若直接输出正文，把状态栏放在正文最末。
+两种通道只走一种，不要重复。
+```
+
+### 8.3 状态栏容器自动插入
+
+不要让人手动放标记。用规则匹配数据块首键：
+
+```
+匹配 /\[#期=/   →   <div class="hud"></div>[#期=
+```
+
+这样 AI 每轮吐数据时，前面自动出现容器；没有数据的消息不会有空壳（`:empty{display:none}`）。
+
+配合隐藏规则：
+
+```
+匹配 /\[#([^=\[\]#]+)=([^\[\]#]+)#?\](?:[ \t]*\r?\n)*/gi
+替换 <span class="z-live-data" style="display:none">[#$1=$2#]</span>
+```
+
+**注意**：数据隐藏规则要把尾部换行吃掉（`(?:[ \t]*\r?\n)*`），否则消息里留空白行。
+
+---
+
+### 8.4 怎么确认当前模型走不走工具调用
+
+**判据只有一个：页面 DOM 里能不能搜到 `[#`。**
+
+| 现象 | 判断 |
+|---|---|
+| 搜到 `[#期=…` | 数据在正文里 → 不走工具，或走了但把数据写进了正文 |
+| 搜不到，但 AI 说"输出状态栏了" | 走了工具，数据落在 `tail_panel` 或根本没提交 |
+
+**三步实操（一分钟）**
+
+1. 发一句：**「只输出状态栏数据块，不要写剧情，不要调用工具」**
+2. AI 回完后打开探测页，看 **「数据解析 · 键数」**
+   - 键数 > 0 → 数据读到，协议通
+   - 键数 = 0 → 数据没进 DOM
+3. 键数 = 0 时，再问一句：**「刚才的状态栏写在哪了？是 tail_panel 字段吗？」**
+
+第 3 步最有用——AI 会自己解释。实测原话：
+
+> 我在调用输出工具 `submit_reply` 时，把用于专门存放结尾状态栏的 `tail_panel` 字段留空了（只填了 `""`），而又误把剧情正文继续写了进去。
+
+这句话一次说清了三件事：工具叫 `submit_reply`、字段叫 `tail_panel`、留空的表现是状态栏消失。
+
+**已验证**：Gemini 3.8 Flash 走 `submit_reply`。
+**未验证**：其它模型是否也走、有没有开关能关掉——遇到再补，不要在这条上编结论。
+
+### 8.5 防御性写法（让协议两种都活）
+
+人设里除了双通道，再加一句兜底，防 AI 两头都不写：
+
+```
+如果这一轮既没填 tail_panel，也没在正文末尾写数据块，
+下一轮必须先把上一轮的状态补上，再继续剧情。
+```
+
+这样即使模型偶尔犯懒，也能自愈，不会连续几轮空状态栏。
+
+## 9. 世界书与人设
+
+与 MMD 同源，可直接沿用：
+- 世界书 JSON：`{entries:{N:{comment≤20字, disable, constant, position:1, role:0, depth:4, order, probability:100(数字), key:"[]", keysecondary:"[]", content≤3000字, uid}}}`
+- 人设 txt：六段结构
+
+**注意导入损耗**：实测 MMD 世界书 79 条导入后只剩 68 条，长条目可能被截或字段不兼容。**导入后要去世界书页数一遍。**
+
+---
+
+## 10. 排错速查
+
+| 症状 | 原因 | 修法 |
+|---|---|---|
+| 面板出现了但按钮点不动 | 规则展开的 DOM 与脚本不在同一层（开场白沙箱） | 标记放开场白或功能栏，别放消息内部 |
+| 什么都没有 | 功能栏标记被清空 | 手动填功能栏 |
+| 标记原样显示 | 规则没导入 / 匹配串写错 | 规则页「测试」贴一段验证 |
+| 标记消失但没面板 | 替换内容被清洗 | 只用 div/span，别用 section/aside/header |
+| 有面板但脚本不跑 | `<script>` 闭合标签被转义成 `<\/script>` | 直接用 `</script>`，交给 JSON 转义 |
+| 层盖不满屏 | 祖先有 transform | 挂 `#hrx-host`（html 下）+ px 强设尺寸 |
+| 侧栏看不见 | z-index 低于层 | 侧栏 7960 > 层 7900 |
+| 点平台按钮闪回 | 隐藏自己让弹窗出现 | 不隐藏，把平台弹窗 z-index 提到 999995 |
+| 发送不出去 | 程序化点击无效 | **托管原生输入区** |
+| 点发送弹"无法读取剪贴板" | 候选里混进了「粘贴」按钮 | 加黑名单：粘贴/清空/复制/模型/设置… |
+| 流式生成时闪烁 | 层被重建 / 消息整体重绘 | build 判断 `parentNode`；消息增量更新 |
+| 状态栏不出现（Gemini） | 走了 `submit_reply`，`tail_panel` 留空 | 人设里写双通道协议 |
+| 世界书少了条目 | 导入损耗 | 数一遍，补齐 |
+
+---
+
+## 11. 交付清单
+
+```
+□ 规则 JSON（只含 regex_scripts）+ 完整包（含 statusbar/beginning）双份
+□ 功能栏标记写清楚（默认会被清空，要提示用户手动确认）
+□ 开场白：纯文本；状态栏宿主靠规则自动插
+□ 人设：含双通道状态栏协议
+□ 世界书：导入后数字条目
+□ 自检：无反引号、<script>/<style> 配对、单条 < 512KB
+□ 内置探测页：选择器 + 发送诊断 + 实测发送
+```
+
+---
+
+## 12. 构建纪律
+
+```bash
+# 模块化：css/ 与 js/ 分开，build 时拼接
+node build.mjs        # CSS + JS → 规则 JSON
+
+# 无头测试（linkedom）
+node test.mjs         # 结构 + 渲染断言
+```
+
+**必查三项**：
+1. 替换内容里不能有反引号（平台杀手）
+2. `<script>` 与 `</script>` 数量必须相等（别手动转义）
+3. 单条 `replaceString` < 512KB
+
+**测试环境注意**：linkedom 里没有 `HTMLTextAreaElement` / `PointerEvent` / `navigator`，代码里要对这些加 `typeof` 守卫。
+
+---
+
+## 13. 从零建卡：完整操作路径
+
+```
+① 建卡页顶部三个 tab：酒馆角色卡 / MMD 三件套 / 风月·RiliAI
+   → 这就是导入入口。一个都别选，直接在下面填字段 = 自建通道（format:"fengyue"）
+
+② 基本资料
+   - 角色名称（≤60 字）
+   - 头像 / 简介
+
+③ 角色设定 tab
+   - 角色设定（正文人设，运行时下发上限，10 万字以内一般安全）
+   - 输出契约（可留空）
+   - 后缀（可留空）
+
+④ 开局 tab
+   - 开场白：**只放叙事文字**，状态栏宿主靠规则自动插
+
+⑤ 世界书 tab
+   - 新增条目，字段与 MMD 一致：
+     {comment≤20字, disable, constant, position:1, role:0, depth:4,
+      order, probability:100(数字), key:"[]", keysecondary:"[]",
+      content≤3000字, uid}
+   - **导入 MMD 世界书 JSON 会损耗**（实测 79 → 68），导完数一遍
+
+⑥ 显示 tab
+   - 聊天页：传统 / 沙箱（见第 14 节差异）
+   - 显示规则 → 设置正则 → 导入规则 JSON
+   - **功能栏填标记**（导入不清空就检查一下，空了就手补）
+
+⑦ 保存 → 对话测试
+```
+
+---
+
+## 14. 规则 JSON 模板（已实测跑通）
+
+**不要照着 markdown 手抄转义**——直接复制模板文件：
+
+```
+templates/rules.json     只含规则（导入「设置正则」）
+templates/full.json      完整包（含 statusbar + beginning）
+templates/preview.html   本地预览，双击就能看效果
+templates/mk.mjs         生成脚本，改这里再 node mk.mjs 重新产出
+```
+
+模板内容：
+
+| 规则 | 匹配 | 作用 |
+|---|---|---|
+| XX·样式 | `/【XXSTYLE】/g` | 注入 `<style>` |
+| XX·引擎 | `/【XXSCRIPT】/g` | 注入 `<script>` |
+| XX·宿主 | `/\[#期=/` | 每轮数据前插状态栏容器 |
+| XX·数据 | `/\[#([^=\[\]#]+)=([^\[\]#]+)#?\](?:[ \t]*\r?\n)*/gi` | 把数据块藏进隐藏 span |
+
+**这个模板已经用 linkedom 跑过完整链路验证**：宿主插入 → 数据隐藏 → 脚本执行 → 状态栏渲染，10 项全过。
+
+改法：编辑 `templates/mk.mjs` 里的 `CSS` / `JS` / `mount`，然后 `node mk.mjs`。
+
+---
+
+## 15. 最小可运行骨架
+
+完整可跑的在 `templates/preview.html`，直接打开就能看到状态栏。
+
+骨架的四个关键点（缺一个就不出画面）：
+
+**① 宿主标记由规则插入，不是手动写**
+
+```
+匹配 /\[#期=/  →  <div class="xx-root"><div class="xx-hud"></div></div>[#期=
+```
+
+**② 数据必须藏在 DOM 里**（AI 的消息被渲染时数据块不能显示）
+
+```
+匹配 /\[#([^=\[\]#]+)=([^\[\]#]+)#?\](?:[ \t]*\r?\n)*/gi
+替换 <span style="display:none">[#$1=$2#]</span>
+```
+
+**③ 脚本轮询启动**（平台时序不保证）
+
+```js
+var t = 0;
+function boot(){ scan(); if(++t < 400) setTimeout(boot, 1500); }
+setTimeout(boot, 300);
+setTimeout(boot, 1000);
+```
+
+**④ 每条消息独立渲染，用 `__done` 哨兵防重复**
+
+```js
+function scan(){
+  var list = qa('.xx-hud');
+  var kv = parse(lastText());
+  for(var i=0;i<list.length;i++){
+    if(list[i].__done) continue;
+    render(list[i], kv);
+  }
+}
+```
+
+---
+
+## 16. 沙箱模式：五个坑（实测推论）
+
+| 坑 | 说明 | 对策 |
+|---|---|---|
+| **localStorage 不共享** | 沙箱 origin 是 `c105090.hearthroom.club` 这类子域，localStorage 按 origin 隔离。切传统↔沙箱，存档"消失" | 存档要有导出/导入；或接受两种模式各自独立 |
+| **看不到宿主页面** | `window.parent` 跨域被拒，`parent.document` 拿不到 | 只操作 iframe 内的 DOM；跨层用 postMessage |
+| **样式表只有 2 张** | 传统有 27 张，沙箱里平台自带的样式少 | 不依赖平台类名做样式，全部自带 |
+| **CSS 变量少 59 个** | 传统 539 / 沙箱 480 | 只引用两边都有的；最好自己定义 `--xx-*` |
+| **iframe 判断** | 沙箱里 `window.top !== window.self`，`document.referrer` 是主站 | 用这个判断当前在哪种模式，做差异化 |
+
+**核心结论：代码不用改。** 卡的 DOM 操作、选择器、z-index、托管输入区，两种模式完全一样——因为沙箱把整个聊天页搬进了 iframe，卡代码也跟着进去了。
+
+---
+
+## 17. 两种模式的验收清单
+
+### 传统（classic）
+
+```
+□ 右缘侧栏 / 眼睛按钮可见
+□ 状态栏在 AI 回复后出现
+□ 点发送 → 文字发出（托管模式下点的是原生键）
+□ 关层后输入区回到原位
+□ 流式生成不闪
+```
+
+### 沙箱（sandbox）
+
+```
+□ 上述全部
+□ 探测页显示「是否 iframe：是」
+□ 探测页显示 origin 是 c105090.* 这类子域
+□ 存档在两种模式间不通用（知道就行，不是 bug）
+```
+
+---
+
+## 18. 规则的「应用于」三勾（容易漏）
+
+规则编辑页有一行：
+
+```
+应用于：☑ AI 回复  ☑ 玩家消息  ☑ 系统消息
+```
+
+**宿主插入规则（`[#期=` → 插状态栏）必须只勾「AI 回复」**。
+否则你自己在输入框里打 `[#` 也会被插一个空状态栏。
+
+样式/引擎规则勾不勾无所谓（没有匹配字符）。

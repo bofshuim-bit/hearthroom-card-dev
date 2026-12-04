@@ -1,0 +1,33 @@
+{
+  "chatVersion": 0,
+  "pageDepth": 2,
+  "statusbar": "【XXSTYLE】【XXSCRIPT】",
+  "beginning": "开场白正文写在这里，纯文字，不要放标记。",
+  "personality": "",
+  "regex_scripts": [
+    {
+      "id": -1,
+      "scriptName": "XX·样式",
+      "findRegex": "/【XXSTYLE】/g",
+      "replaceString": "<style>:where(.xx-root,.xx-hud){box-sizing:border-box}\n.xx-root{\n  --xx-bg:#0b0e12; --xx-fg:#ece6da; --xx-acc:#8fb6d9; --xx-acc2:#f2dfb4;\n  --xx-line:#2e3742; --xx-dim:#86909c;\n  font:14px/1.66 -apple-system,\"PingFang SC\",sans-serif;\n}\n.xx-hud{\n  position:relative;display:block;width:100%;margin:10px 0 2px;overflow:hidden;\n  background:linear-gradient(150deg,#12171e,#0b0e12 58%,#1a212a);\n  border:1px solid var(--xx-line);border-radius:15px;\n  box-shadow:0 10px 30px rgba(0,0,0,.55);\n  color:var(--xx-fg);white-space:normal;opacity:1;\n}\n.xx-hud:empty{display:none}\n.xx-hud-in{padding:14px 15px}\n.xx-name{font-size:16px;font-weight:700;color:var(--xx-acc2)}\n.xx-sub{font-size:11px;color:var(--xx-dim);margin-top:4px}\n.xx-chip{display:inline-block;font-size:11px;padding:3px 9px;border-radius:5px;\n  margin:4px 5px 0 0;color:var(--xx-acc);\n  background:rgba(143,182,217,.11);border:1px solid rgba(143,182,217,.34)}</style>"
+    },
+    {
+      "id": -2,
+      "scriptName": "XX·引擎",
+      "findRegex": "/【XXSCRIPT】/g",
+      "replaceString": "<script>(function(){\nwindow.XX = window.XX || {};\nif(window.XX.booted) return;\nwindow.XX.booted = 1;\n\nfunction d(t,c,x){var n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n;}\nfunction qa(s){try{return Array.prototype.slice.call(document.querySelectorAll(s));}catch(e){return [];}}\n\n/* 读消息：从后往前找够长的 */\nfunction lastText(){\n  var sel = ['.mes_text.content','.item.Ai .mes_text','.mes_text','.content.left'];\n  for(var i=0;i<sel.length;i++){\n    var n = qa(sel[i]);\n    for(var j=n.length-1;j>=0;j--){\n      var t = String(n[j].textContent||'');\n      if(t.trim().length > 20) return t;\n    }\n  }\n  return '';\n}\n\n/* 解析 [#键=值#] */\nfunction parse(txt){\n  var kv = {}, m, re = /\\[#([^=\\[\\]#]+)=([^\\[\\]#]+)#?\\]/g;\n  while((m = re.exec(String(txt||'')))) kv[m[1].trim()] = m[2].trim();\n  return kv;\n}\n\n/* 渲染 */\nfunction render(host, kv){\n  if(!kv || !kv['名']) return false;\n  host.innerHTML = '';\n  var w = d('div','xx-hud-in');\n  w.appendChild(d('div','xx-name', kv['名'] + (kv['阶'] ? ' · ' + kv['阶'] : '')));\n  var sub = [];\n  if(kv['武']) sub.push('武魂 ' + kv['武']);\n  if(kv['力']) sub.push('魂力 ' + kv['力'] + ' 级');\n  if(kv['地']) sub.push(kv['地']);\n  if(sub.length) w.appendChild(d('div','xx-sub', sub.join('　')));\n\n  var rings = String(kv['环']||'').split(/[|｜]/).filter(Boolean);\n  if(rings.length){\n    var rw = d('div');\n    rings.forEach(function(r){ rw.appendChild(d('span','xx-chip', r)); });\n    w.appendChild(rw);\n  }\n  var sk = String(kv['技']||'').split(/[|｜]/).filter(Boolean);\n  if(sk.length){\n    var sw = d('div');\n    sk.forEach(function(s2){ sw.appendChild(d('span','xx-chip', s2)); });\n    w.appendChild(sw);\n  }\n  if(kv['目标']) w.appendChild(d('div','xx-sub','此刻　'+kv['目标']));\n\n  host.appendChild(w);\n  host.__done = 1;\n  return true;\n}\n\n/* 巡检 */\nfunction scan(){\n  var list = qa('.xx-hud');\n  if(!list.length) return;\n  var kv = parse(lastText());\n  for(var i=0;i<list.length;i++){\n    if(list[i].__done) continue;\n    render(list[i], kv);\n  }\n}\n\nvar t = 0;\nfunction boot(){ scan(); if(++t < 400) setTimeout(boot, 1500); }\nsetTimeout(boot, 300);\nsetTimeout(boot, 1000);\ntry{\n  new MutationObserver(function(){ scan(); })\n    .observe(document.body, {childList:true, subtree:true});\n}catch(e){}\n})();</script>"
+    },
+    {
+      "id": -3,
+      "scriptName": "XX·宿主",
+      "findRegex": "/\\[#期=/",
+      "replaceString": "<div class=\"xx-root\"><div class=\"xx-hud\"></div></div>[#期="
+    },
+    {
+      "id": -4,
+      "scriptName": "XX·数据",
+      "findRegex": "/\\[#([^=\\[\\]#]+)=([^\\[\\]#]+)#?\\](?:[ \\t]*\\r?\\n)*/gi",
+      "replaceString": "<span class=\"z-live-data\" style=\"display:none\">[#$1=$2#]</span>"
+    }
+  ]
+}
