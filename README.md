@@ -16,7 +16,7 @@
 ## 目录
 
 ```
-SKILL.md                主文档，19 节
+SKILL.md                主文档，13 节（含 2026-12 源码级深挖）
 templates/
   rules.json            只含规则的导入包
   full.json             完整包（含功能栏 + 开场白）
@@ -24,6 +24,18 @@ templates/
   mk.mjs                生成脚本
   verify.mjs            模板自检（10 项）
 ```
+
+## 最近更新（2026-12-14）
+
+新增第 13 节 **源码级深挖**（来自线上最新 bundle 的静态逆向）：
+
+- 沙箱是跨源 iframe（`https://c{roleId}.hearthroom.club/sandbox/`），iframe 的 `sandbox` 属性与壳 CSP 原文
+- 沙箱宿主 API 30+：`message.send`（含 `{tool}` 卡片工具）、`context.*`、`history.*`、`save.*`、`archive.*`、`workshop.*`、`shared.*`
+- 开场页有 `window.hearthroom.fill()` / `send()`（最多 8000 字符）
+- 消息里的原生指令 `data-action="set-textinput" / "append-textinput"`
+- 原生 CSS 通道 `cardCss`（id 固定 `hearthroom-fengyue-inner-css`）
+- 规则引擎新字段：`trimStrings`、`variants/pickRandom`、`promptOnly`、`targets/placement`
+- 平台预置主题变量：`--lt-canvas-*`
 
 ## 核心结论速览
 
