@@ -560,3 +560,103 @@ function scan(){
 否则你自己在输入框里打 `[#` 也会被插一个空状态栏。
 
 样式/引擎规则勾不勾无所谓（没有匹配字符）。
+
+---
+
+## 13. 源码级深挖（2026-12-14 线上产物）
+
+> 证据文件：`work/hearthroom/绮梦社-深挖-2026-12-14.md`，已留存的 bundle 在 `work/hearthroom/dig-2026-12-14/`。
+> 主要模块：`moonstage-stage-*.js`（聊天渲染器，1.5MB）、`sandbox.js`（沙箱壳，850KB）、`regex-rules-*.js`。
+
+### 13.1 沙箱是什么
+
+```
+主页面 hearthroom.club
+ └─ iframe  src="https://c{roleId}.hearthroom.club/sandbox/"
+      sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+      allow="autoplay; fullscreen; web-share; clipboard-write"
+        └─ shell：规则引擎（Worker）+ 聊天 UI + 卡片注入的 style/script
+```
+
+- **跨源**（`c{roleId}.hearthroom.club`），不是同源。
+- 同源时 sandbox 属性多 `allow-same-origin`；**永远没有 `allow-popups` / `allow-top-navigation`**。
+- 沙箱壳 CSP（`/sandbox/` 的 meta，官方注释）：
+  - `connect-src 'self' https://assets.harperharbor.com https://assets.arkolink.com` → **卡片 fetch 不了外站**
+  - `script-src 'self' 'unsafe-inline' 'unsafe-eval' https:` → 外链脚本 / eval / new Function 都行
+  - `frame-src 'self' about: blob:`；`worker-src 'self' blob:`
+  - `form-action 'none'`、`base-uri 'none'`、`object-src 'none'`
+  - 官方注释：**作者的 `<iframe>` 标签会被净化层剥掉**；规则在 Worker 里跑，被挡时退回同步。
+
+### 13.2 沙箱宿主 API（postMessage，协议 v1/2/3）
+
+握手：壳发 `ready-shell`（带 `protocols`），宿主回能力表（`workshop / workshopPacks / cardTools / history / shared / contexts / saves / edit / send / archive`）。
+消息都带 `ms` 字段（=1），**所有消息必须带**。
+
+**壳可调用的 op**：
+
+```
+message.send(text, [{tool:"x"}])  message.edit(id, text)  send-permission.remember
+generation.act(actionKey)
+context.run/stop/list/instances/truncate/quote/quoteMany/models/setModel
+batch.open/close  state.set
+history.list/subscribe/unsubscribe
+save.set/remove  archive.list/save/fork/open/new/rename/remove
+workshop.list/packs.get/packs.apply
+shared.read/vote/add/leaderboard  share.tally/respond/results/qr
+```
+
+- `message.send` 的 `{tool}` 必须匹配 `/^[A-Za-z][A-Za-z0-9_]{0,63}$/`，只有 protocol>=3 且 `cardTools` 开启才支持。
+- 错误码：`HOST_DENIED / INVALID_ARGS / CONFLICT / NETWORK / UNKNOWN_CAPABILITY / NOT_SUPPORTED / BUSY / UNAUTHORIZED / HISTORY_*`。
+
+**宿主 → 壳**：`ready / request / input / action(back,stop,regenerate) / history / open-url / context.event / context-tab / context-instance / context-earlier / context-retry / context-expand / context-stop / context-source / overlay-open / prompt-open`。
+
+### 13.3 开场页有 `window.hearthroom`
+
+开场页是**独立 iframe**（`allow-scripts allow-forms allow-pointer-lock`），里面注入了：
+
+```js
+window.hearthroom.fill(text)   // 填输入框，最多 8000 字符
+window.hearthroom.send(text)   // 直接发送，最多 8000 字符
+```
+
+**开场白里的按钮点不动不用怕**：用 `hearthroom.fill()` / `hearthroom.send()` 就行，不必找主文档 DOM。
+（开场页的 HTML 清洗器会删 `script/iframe/frame/frameset/object/embed/base/meta/link`、所有 `on*`、`srcdoc`、`javascript:` URL——所以开场页写不了 `<script>`，只能用这个 API 或纯 CSS。）
+
+### 13.4 消息里的原生指令 `data-action`
+
+```html
+<button data-action="set-textinput"    data-value="要发的话">设置</button>
+<button data-action="append-textinput" data-value="要追加的话">追加</button>
+```
+
+必须放在 `.mes_text` 内；平台自带点击委托，点一下操作输入框，不用写 JS。
+
+### 13.5 原生 CSS 通道 `cardCss`
+
+规则 id 固定为 `hearthroom-fengyue-inner-css`，`find: "/([\\s\\S])$/"`，`replace: "$1<style>…</style>"`。
+导入时若只有这一条 CSS 规则，平台会折叠成 `cardCss` 字段（`cardCssDialect: fengyue|fengyue-v2|rili`），不占规则条数。
+
+### 13.6 规则引擎的新字段
+
+- `trimStrings: []` —— 匹配前先 trim 掉这些串
+- `variants` / `pickRandom` —— 随机变体
+- `onRuleEdits` —— 编辑回调
+- `promptOnly: true` —— **只发给模型，不进画布**（画布会跳过并 warn）
+- `targets` 默认 `["ai"]`；`placement` 1→user、2→ai
+- 规则跑在 Web Worker（blob: URL）
+- 索引缓存 IndexedDB：`hearthroom-author-rules`（maxEntries 400 / maxChars 16e6）
+
+### 13.7 字段映射速查
+
+| 导入字段 | 含义 |
+|---|---|
+| `pageDepth` 0/1/under/below | → `lowered=true` |
+| `chatVersion:"1"` | → `pageMode="sandbox"` |
+| `pageMode` | classic / immersive / sandbox |
+| `format` | fengyue / tavern / mmd / rili |
+| `mountTrigger` | 功能栏文本（= statusbar） |
+| `mountLayer` | over / cover / under |
+| `openingPage` / `openingMode` | 开场页 HTML / greeting·page |
+| `cardCss` / `cardCssDialect` | 整卡样式 |
+
+导出时 `pageDepth = lowered ? 1 : 2`；`pageMode==="sandbox"` 时多带 `chatVersion:1`。
