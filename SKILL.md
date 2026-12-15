@@ -6,6 +6,7 @@ description: 绮梦社（hearthroom.club）写卡开发记忆。做绮梦社/寝
 # 绮梦社写卡开发记忆（hearthroom.club）
 
 > 全部结论来自 2026-12 真机实测 + 前端源码逆向，不是推测。
+> **2026-12-15 已对照官方开源仓库校正**（见第 19 节）。
 
 ---
 
@@ -579,7 +580,8 @@ function scan(){
 ```
 
 - **跨源**（`c{roleId}.hearthroom.club`），不是同源。
-- 同源时 sandbox 属性多 `allow-same-origin`；**永远没有 `allow-popups` / `allow-top-navigation`**。
+- **没有 `allow-same-origin`**（`src/sandbox.ts` 的 `SAME_SITE_SANDBOX_CSP` 注释：与宿主的不透明 iframe 同一组权限）。
+- **永远没有 `allow-popups` / `allow-top-navigation`**。
 - 沙箱壳 CSP（`/sandbox/` 的 meta，官方注释）：
   - `connect-src 'self' https://assets.harperharbor.com https://assets.arkolink.com` → **卡片 fetch 不了外站**
   - `script-src 'self' 'unsafe-inline' 'unsafe-eval' https:` → 外链脚本 / eval / new Function 都行
@@ -660,3 +662,69 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 | `cardCss` / `cardCssDialect` | 整卡样式 |
 
 导出时 `pageDepth = lowered ? 1 : 2`；`pageMode==="sandbox"` 时多带 `chatVersion:1`。
+
+---
+
+## 19. 官方开源仓库核对（2026-12-15）
+
+主仓库 **https://github.com/hearthroom/hearthroom**（AGPL-3.0，Vue 3 + Vite + Cloudflare Worker monorepo）。
+本地克隆：`/root/work/v10/hr-repo`。
+
+### 开源的 / 不开源的
+
+| | |
+|---|---|
+| 开源 | `web/`（前端 1562 文件）、`src/`（后端 230 文件）、`shared/`、`migrations/`、`docs/`、`android/`、`scripts/`、`test/` |
+| 开源 | 官方写卡指南 `docs/guide/card-authoring.zh-Hans.md`、沙箱契约 `web/public/contracts/sandbox-contract.json`（30KB） |
+| 开源 | 官方 skills（43 技能 + 51 指南 + sandbox-kit）、CLI、components |
+| **私有** | **Moon Stage** `hearthroom/moonstage`（404）。`stage/` 是空子模块。聊天舞台、沙箱壳、规则引擎都在里面——公开构建跑不起来聊天。 |
+| 不在这仓库 | 聊天提供方（模型服务，Arkolink 那套）、部署密钥 |
+
+### 已确认一致
+
+- 规则上限：`REGEX_LIMITS`（`web/src/lib/regex-rules.ts`）= rules 1000 / name 40 / find 1000 / replaceBytes 512KB / replaceWarningBytes 256KB / statusbar 4000 / total 32MB
+- 沙箱 CSP `SANDBOX_CSP`（`src/sandbox.ts`）与 13.1 记录一致（另有 `frame-ancestors`）
+- 沙箱 iframe 属性串 `allow-scripts allow-forms allow-modals allow-downloads`
+- 规则在浏览器里跑（沙箱模式下在壳的 Worker 里）—— 与 13.6 一致
+- 自建卡默认 `pageMode:"sandbox"`、`format:"fengyue"`；Vue 3.5 / Vite 6.3
+
+### 官方字段上限（`web/src/lib/role-draft.ts` fallbackLimits）
+
+> 仅“还没问上游时的默认”；真值由 `GET /role/validate` 的 `tokenBudget.limits` 返回。非英文 / 英文两套：
+
+| 字段 | 非英文 | 英文 |
+|---|---:|---:|
+| roleName | 60 | 60 |
+| roleDesc | 500 | 2500 |
+| roleReadme | 20000 | 40000 |
+| roleDetailDesc | 10000 | 50000 |
+| roleWelcome | 8000 | 10000 |
+| jailbreak | 2000 | 4000 |
+| roleOutputContract | 4000 | 8000 |
+
+### 送审字数门槛
+
+`shared/review-length.ts`：`REVIEW_REQUIRED_CHARACTERS = 3001`
+有效字数 = persona + constantWorldbook（开场白不算）；`reviewLength` 只算这三项。
+
+### 沙箱 save / cache / 限频（`sandbox-contract.json`）
+
+```js
+save:  keyPattern "^[A-Za-z0-9_-]{1,64}$", maxKeys 10, maxValueBytes 65536, crossDevice true
+cache: quotaBytes 1048576, lifetime "page load"
+rateLimits: save.set 20/min · message.send 3/min(generic) · message.edit 10/min
+            archive.write 10/min · generation.act 3/min
+```
+
+### SDK 全表（2026-12 契约）
+
+- **24 个 key**：`archive batch cache capabilities composer context debug generation history input main message model on role save share shared stage state text user version workshop`
+- **17 个事件**：`ready message:new message:done message:stream message:mount message:unmount input:change conversation:switch theme:change back stage:close dispose model:change generation:phase generation:outcome share:change state:change`
+- 我们 12-14 记录的 15 key / 12 事件是当时构建的，已过时（新增 `text`、`model`、`generation`、`archive`、`history`、`context`、`share`、`workshop`、`state` 等）
+
+### 规则执行位置（更正）
+
+**在浏览器里跑**，不是服务端：
+- `web/src/lib/regex-rules.ts` 注释原文：「規則在**看的人**的瀏覽器裡跑：對話頁把選定種類的訊息先過一遍規則再渲染」
+- `src/sandbox.ts` 注释：「作者正則規則在殼裡改到背景執行緒跑」
+- 之前 13.6 里对 MMD 推断的“服务端替换”一并撤回：无证据
