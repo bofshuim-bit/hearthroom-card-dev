@@ -6,7 +6,7 @@ description: 绮梦社（hearthroom.club）写卡开发记忆。做绮梦社/寝
 # 绮梦社写卡开发记忆（hearthroom.club）
 
 > 全部结论来自 2026-12 真机实测 + 前端源码逆向，不是推测。
-> **2026-12-15 已对照官方开源仓库校正**（见第 19 节）。
+> **2026-12-15 已对照官方开源仓库校正**（见第 20 节）。
 
 ---
 
@@ -564,12 +564,30 @@ function scan(){
 
 ---
 
-## 13. 源码级深挖（2026-12-14 线上产物）
+## 19. 官方未开源部分：Moon Stage 实测与逆向（2026-12-14）
+
+> **2026-12-15 补记**：官方已开源主站（`https://github.com/hearthroom/hearthroom`，AGPL-3.0），
+> 但 **Moon Stage（`hearthroom/moonstage`）是私有仓库（404）**，`stage/` 子模块是空的。
+> README 明说「完整构建需要访问 Moon Stage 仓库」「公开构建支持浏览、搜索与卡片详情」——
+> 自己 clone 下来**跑不了聊天**。
+
+**以下内容在官方 GitHub / 官方 skills / `sandbox-contract.json` 里都查不到**，只有实测/逆向才有：
+
+| 内容 | 官方开源里 |
+|---|---|
+| 宿主 ↔ 壳 postMessage 协议（op 清单、消息类型、错误码、协议 v1/2/3） | 无 |
+| 开场页 `window.hearthroom.fill/send`（上限 8000 字） | 无 |
+| `data-action="set-textinput"` / `"append-textinput"` | 无 |
+| 规则引擎额外字段 `trimStrings` / `variants` / `pickRandom` / `onRuleEdits` / `promptOnly` | 无 |
+| 规则索引 IndexedDB `hearthroom-author-rules`（maxEntries 400 / maxChars 16e6） | 无 |
+| 聊天 DOM 细节（`message-frame` / `list-spacer` / `message-avatar` / `message-name` / `message-time` / `message-actions` 等） | 只写了部分 `data-chat` 节点 |
+| 传统页实测选择器（`.item` / `.content.left` / `.chatMsgTextarea` / `.chat-send-proxy`） | 官方指南写的是 `.mes` / `.mes_text` / `#msglistview` / `.chat-scope-box`（两套都要能用） |
+
 
 > 证据文件：`work/hearthroom/绮梦社-深挖-2026-12-14.md`，已留存的 bundle 在 `work/hearthroom/dig-2026-12-14/`。
 > 主要模块：`moonstage-stage-*.js`（聊天渲染器，1.5MB）、`sandbox.js`（沙箱壳，850KB）、`regex-rules-*.js`。
 
-### 13.1 沙箱是什么
+### 19.1 沙箱是什么
 
 ```
 主页面 hearthroom.club
@@ -589,7 +607,7 @@ function scan(){
   - `form-action 'none'`、`base-uri 'none'`、`object-src 'none'`
   - 官方注释：**作者的 `<iframe>` 标签会被净化层剥掉**；规则在 Worker 里跑，被挡时退回同步。
 
-### 13.2 沙箱宿主 API（postMessage，协议 v1/2/3）
+### 19.2 沙箱宿主 API（postMessage，协议 v1/2/3）
 
 握手：壳发 `ready-shell`（带 `protocols`），宿主回能力表（`workshop / workshopPacks / cardTools / history / shared / contexts / saves / edit / send / archive`）。
 消息都带 `ms` 字段（=1），**所有消息必须带**。
@@ -612,7 +630,7 @@ shared.read/vote/add/leaderboard  share.tally/respond/results/qr
 
 **宿主 → 壳**：`ready / request / input / action(back,stop,regenerate) / history / open-url / context.event / context-tab / context-instance / context-earlier / context-retry / context-expand / context-stop / context-source / overlay-open / prompt-open`。
 
-### 13.3 开场页有 `window.hearthroom`
+### 19.3 开场页有 `window.hearthroom`
 
 开场页是**独立 iframe**（`allow-scripts allow-forms allow-pointer-lock`），里面注入了：
 
@@ -624,7 +642,7 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 **开场白里的按钮点不动不用怕**：用 `hearthroom.fill()` / `hearthroom.send()` 就行，不必找主文档 DOM。
 （开场页的 HTML 清洗器会删 `script/iframe/frame/frameset/object/embed/base/meta/link`、所有 `on*`、`srcdoc`、`javascript:` URL——所以开场页写不了 `<script>`，只能用这个 API 或纯 CSS。）
 
-### 13.4 消息里的原生指令 `data-action`
+### 19.4 消息里的原生指令 `data-action`
 
 ```html
 <button data-action="set-textinput"    data-value="要发的话">设置</button>
@@ -633,12 +651,12 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 
 必须放在 `.mes_text` 内；平台自带点击委托，点一下操作输入框，不用写 JS。
 
-### 13.5 原生 CSS 通道 `cardCss`
+### 19.5 原生 CSS 通道 `cardCss`
 
 规则 id 固定为 `hearthroom-fengyue-inner-css`，`find: "/([\\s\\S])$/"`，`replace: "$1<style>…</style>"`。
 导入时若只有这一条 CSS 规则，平台会折叠成 `cardCss` 字段（`cardCssDialect: fengyue|fengyue-v2|rili`），不占规则条数。
 
-### 13.6 规则引擎的新字段
+### 19.6 规则引擎的新字段
 
 - `trimStrings: []` —— 匹配前先 trim 掉这些串
 - `variants` / `pickRandom` —— 随机变体
@@ -648,7 +666,7 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 - 规则跑在 Web Worker（blob: URL）
 - 索引缓存 IndexedDB：`hearthroom-author-rules`（maxEntries 400 / maxChars 16e6）
 
-### 13.7 字段映射速查
+### 19.7 字段映射速查
 
 | 导入字段 | 含义 |
 |---|---|
@@ -665,7 +683,7 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 
 ---
 
-## 19. 官方开源仓库核对（2026-12-15）
+## 20. 官方开源仓库核对（2026-12-15）
 
 主仓库 **https://github.com/hearthroom/hearthroom**（AGPL-3.0，Vue 3 + Vite + Cloudflare Worker monorepo）。
 本地克隆：`/root/work/v10/hr-repo`。
@@ -683,9 +701,9 @@ window.hearthroom.send(text)   // 直接发送，最多 8000 字符
 ### 已确认一致
 
 - 规则上限：`REGEX_LIMITS`（`web/src/lib/regex-rules.ts`）= rules 1000 / name 40 / find 1000 / replaceBytes 512KB / replaceWarningBytes 256KB / statusbar 4000 / total 32MB
-- 沙箱 CSP `SANDBOX_CSP`（`src/sandbox.ts`）与 13.1 记录一致（另有 `frame-ancestors`）
+- 沙箱 CSP `SANDBOX_CSP`（`src/sandbox.ts`）与 19.1 记录一致（另有 `frame-ancestors`）
 - 沙箱 iframe 属性串 `allow-scripts allow-forms allow-modals allow-downloads`
-- 规则在浏览器里跑（沙箱模式下在壳的 Worker 里）—— 与 13.6 一致
+- 规则在浏览器里跑（沙箱模式下在壳的 Worker 里）—— 与 19.6 一致
 - 自建卡默认 `pageMode:"sandbox"`、`format:"fengyue"`；Vue 3.5 / Vite 6.3
 
 ### 官方字段上限（`web/src/lib/role-draft.ts` fallbackLimits）
@@ -727,4 +745,4 @@ rateLimits: save.set 20/min · message.send 3/min(generic) · message.edit 10/mi
 **在浏览器里跑**，不是服务端：
 - `web/src/lib/regex-rules.ts` 注释原文：「規則在**看的人**的瀏覽器裡跑：對話頁把選定種類的訊息先過一遍規則再渲染」
 - `src/sandbox.ts` 注释：「作者正則規則在殼裡改到背景執行緒跑」
-- 之前 13.6 里对 MMD 推断的“服务端替换”一并撤回：无证据
+- 19.6 里对 MMD 推断的“服务端替换”一并撤回：无证据
